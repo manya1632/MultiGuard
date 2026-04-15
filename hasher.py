@@ -1,63 +1,85 @@
+#!/usr/bin/env python3
 import blake3
-from typing import Dict, Union, Optional
+from typing import Dict, Union, Optional, Tuple
 from dataclasses import dataclass
 
 
 @dataclass
-class HashResult:
+class UserIdHash:
     username: str
+    userid_hex: str
+    userid_bits: str
+    userid_bytes: bytes
+
+
+@dataclass
+class CaptionHash:
     caption: str
-    binary_bytes: bytes
-    hex_hash: str
-    raw_bits: str
-    byte_bits: str
-
-    def __post_init__(self):
-        assert len(self.binary_bytes) == 16, "Must be 16 bytes"
-        assert len(self.raw_bits) == 128, "Must be 128 bits"
-        assert len(self.hex_hash) == 32, "Must be 32 hex chars"
-
-    def __str__(self) -> str:
-        return f"HEX: {self.hex_hash}\nBINARY: {self.raw_bits}"
-
-    def __repr__(self) -> str:
-        return f"HashResult(hex='{self.hex_hash}', bits='{self.raw_bits}')"
+    caption_hex: str
+    caption_bits: str
+    caption_bytes: bytes
 
 
-class Social128BitHasher:
+@dataclass
+class PostHashResult:
+    userid: UserIdHash
+    caption: CaptionHash
+
+
+class SocialHasher:
     def __init__(self, salt: Optional[bytes] = None):
-        self.salt = salt or b"2026"
+        self.user_salt = salt or b"user_32bit_v1.2_secure_2026"
+        self.caption_salt = salt or b"caption_128bit_v1.2_secure_2026"
 
-    def hash_post(self, username: str, caption: str) -> HashResult:
+    def hash_userid(self, username: str) -> UserIdHash:
         clean_username = username.lower().strip()
-        clean_caption = caption.strip()
+        if not clean_username:
+            raise ValueError("Username required")
 
-        if not clean_username or not clean_caption:
-            raise ValueError("Username and caption required")
+        data = clean_username.encode('utf-8')
+        full_hash = blake3.blake3(data + self.user_salt).digest()
+        userid_bytes = full_hash[:4]  # 32-bit = 4 bytes
 
-        data = f"{clean_username}:{clean_caption}".encode('utf-8')
-        print(data)
-        full_hash = blake3.blake3(data + self.salt).digest()
-        binary_hash = full_hash[:16]
+        userid_hex = userid_bytes.hex().upper()
+        userid_bits = ''.join(f'{byte:08b}' for byte in userid_bytes)
 
-        hex_hash = binary_hash.hex().upper()
-        raw_bits = ''.join(f'{byte:08b}' for byte in binary_hash)
-        byte_bits = ' '.join(f'{byte:08b}' for byte in binary_hash)
-
-        return HashResult(
+        return UserIdHash(
             username=clean_username,
-            caption=clean_caption,
-            binary_bytes=binary_hash,
-            hex_hash=hex_hash,
-            raw_bits=raw_bits,
-            byte_bits=byte_bits
+            userid_hex=userid_hex,
+            userid_bits=userid_bits,
+            userid_bytes=userid_bytes
         )
 
-    def bytes_to_bits(self, hex_input: str) -> Dict[str, Union[str, bytes]]:
-        binary_bytes = bytes.fromhex(hex_input.strip())
+    def hash_caption(self, caption: str) -> CaptionHash:
+        clean_caption = caption.strip()
+        if not clean_caption:
+            raise ValueError("Caption required")
 
-        if len(binary_bytes) != 16:
-            raise ValueError(f"Expected 16 bytes (32 hex chars), got {len(binary_bytes)}")
+        data = clean_caption.encode('utf-8')
+        full_hash = blake3.blake3(data + self.caption_salt).digest()
+        caption_bytes = full_hash[:16]  # 128-bit = 16 bytes
+
+        caption_hex = caption_bytes.hex().upper()
+        caption_bits = ''.join(f'{byte:08b}' for byte in caption_bytes)
+
+        return CaptionHash(
+            caption=clean_caption,
+            caption_hex=caption_hex,
+            caption_bits=caption_bits,
+            caption_bytes=caption_bytes
+        )
+
+    def hash_post(self, username: str, caption: str) -> PostHashResult:
+        userid = self.hash_userid(username)
+        caption_hash = self.hash_caption(caption)
+        return PostHashResult(userid=userid, caption=caption_hash)
+
+    def bytes_to_bits(self, hex_input: str, bit_length: int = 128) -> Dict[str, Union[str, bytes]]:
+        binary_bytes = bytes.fromhex(hex_input.strip())
+        expected_bytes = bit_length // 8
+
+        if len(binary_bytes) != expected_bytes:
+            raise ValueError(f"Expected {expected_bytes} bytes ({bit_length} bits), got {len(binary_bytes)}")
 
         raw_bits = ''.join(f'{b:08b}' for b in binary_bytes)
         byte_bits = ' '.join(f'{b:08b}' for b in binary_bytes)
@@ -69,35 +91,28 @@ class Social128BitHasher:
             'byte_bits': byte_bits
         }
 
-    def bits_to_bytes(self, bit_string: str) -> Dict[str, Union[str, bytes]]:
-        clean_bits = bit_string.replace(' ', '').replace('\n', '').replace('\r', '')
-
-        if len(clean_bits) != 128:
-            raise ValueError(f"Expected 128 bits, got {len(clean_bits)}")
-
-        byte_values = [int(clean_bits[i:i + 8], 2) for i in range(0, 128, 8)]
-        binary_bytes = bytes(byte_values)
-
-        return {
-            'binary_bytes': binary_bytes,
-            'hex_hash': binary_bytes.hex().upper(),
-            'raw_bits': clean_bits
-        }
-
-    def verify_post(self, username: str, caption: str, expected_hex: str) -> bool:
+    def verify_userid(self, username: str, expected_userid_hex: str) -> bool:
         try:
-            expected_bytes = bytes.fromhex(expected_hex)
-            test_result = self.hash_post(username, caption)
-            return test_result.binary_bytes == expected_bytes
+            expected_bytes = bytes.fromhex(expected_userid_hex)
+            test_result = self.hash_userid(username)
+            return test_result.userid_bytes == expected_bytes
+        except:
+            return False
+
+    def verify_caption(self, caption: str, expected_caption_hex: str) -> bool:
+        try:
+            expected_bytes = bytes.fromhex(expected_caption_hex)
+            test_result = self.hash_caption(caption)
+            return test_result.caption_bytes == expected_bytes
         except:
             return False
 
 
 def main():
-    hasher = Social128BitHasher()
+    hasher = SocialHasher()
 
-    print("🔥 128-Bit Hashing Tool")
-    print("======================")
+    print("🔥 Separate 32-bit UserID + 128-bit Caption Hasher")
+    print("=================================================")
     print("Enter username and caption (type 'quit' to exit)\n")
 
     while True:
@@ -111,10 +126,18 @@ def main():
             continue
 
         result = hasher.hash_post(username, caption)
-        print("\n✅ RESULT:")
-        print(result)
-        print(f"📏 Binary (grouped): {result.byte_bits}\n")
 
+        print("\n✅ RESULT:")
+        print(f"👤 USERID (32-bit):")
+        print(f"   HEX:    {result.userid.userid_hex}")
+        print(f"   BINARY: {result.userid.userid_bits}")
+        print(f"   BYTES:  {result.userid.userid_bytes.hex()}")
+        print()
+        print(f"💭 CAPTION (128-bit):")
+        print(f"   HEX:    {result.caption.caption_hex}")
+        print(f"   BINARY: {result.caption.caption_bits}")
+        print(f"   BYTES:  {result.caption.caption_bytes.hex()}")
+        print()
 
 
 if __name__ == "__main__":
