@@ -108,6 +108,127 @@ class SocialHasher:
             return False
 
 
+# ── Watermark utility functions ────────────────────────────────────────────────
+#
+# Watermark bit layout (128 bits total):
+#
+#   bits [0  : 95 ]  →  first 96 bits of caption BLAKE3 hash  (12 bytes)
+#   bits [96 : 127]  →  32-bit userid BLAKE3 hash              (4 bytes)
+#
+# This allows:
+#   • Bits [0:95]  → caption integrity check  (was the caption altered?)
+#   • Bits [96:127]→ copyright ownership claim (does this user own this image?)
+# ──────────────────────────────────────────────────────────────────────────────
+
+def generate_watermark_bits(username: str, caption: str, message_range: float = 0.1):
+    """
+    Generate a 128-bit watermark tensor from a username and caption.
+
+    Bit layout:
+        [0 : 95 ]  = first 96 bits of caption BLAKE3 hash
+        [96 : 127] = 32-bit userid BLAKE3 hash
+
+    Args:
+        username      : the content owner's user ID (string)
+        caption       : the caption/description of the content (string)
+        message_range : model's message amplitude (default 0.1, matches training config)
+
+    Returns:
+        torch.Tensor of shape (1, 128), dtype float32
+        Values are +message_range for bit=1 and -message_range for bit=0.
+        This matches the format expected by the encoder during training.
+    """
+    import torch
+
+    hasher = SocialHasher()
+
+    # 96 bits from caption hash (first 12 bytes of the 16-byte BLAKE3 hash)
+    caption_result = hasher.hash_caption(caption)
+    caption_96_bits = caption_result.caption_bits[:96]   # str of '0'/'1', length 96
+
+    # 32 bits from userid hash
+    userid_result = hasher.hash_userid(username)
+    userid_32_bits = userid_result.userid_bits            # str of '0'/'1', length 32
+
+    # Concatenate → 128-bit watermark string
+    combined_bits = caption_96_bits + userid_32_bits      # length 128
+
+    # Convert bit string to ±message_range float tensor
+    floats = [message_range if b == '1' else -message_range for b in combined_bits]
+    return torch.tensor(floats, dtype=torch.float32).unsqueeze(0)  # shape (1, 128)
+
+
+def verify_watermark_bits(
+    decoded_tensor,
+    username: Optional[str] = None,
+    caption: Optional[str] = None,
+) -> dict:
+    """
+    Verify copyright ownership and/or caption integrity from a decoded watermark tensor.
+
+    The decoded tensor values are thresholded at 0 (>0 → bit=1, ≤0 → bit=0),
+    which is the same logic used internally by Network.decoded_message_error_rate().
+
+    Bit layout expected:
+        [0 : 95 ]  → caption hash bits  (first 96 bits)
+        [96 : 127] → userid hash bits   (last 32 bits)
+
+    Args:
+        decoded_tensor : torch.Tensor of shape (1, 128) or (128,) — raw decoder output
+        username       : if provided, verify copyright ownership via last 32 bits
+        caption        : if provided, verify caption integrity via first 96 bits
+
+    Returns:
+        dict with keys:
+            'copyright_valid'  : bool or None  — True if userid matches
+            'caption_intact'   : bool or None  — True if caption matches
+            'userid_ber'       : float or None — bit error rate for userid bits  [0.0, 1.0]
+            'caption_ber'      : float or None — bit error rate for caption bits [0.0, 1.0]
+    """
+    import torch
+
+    hasher = SocialHasher()
+
+    # Flatten to 1-D
+    t = decoded_tensor
+    if hasattr(t, 'dim') and t.dim() > 1:
+        t = t.squeeze(0)
+
+    # Threshold: >0 → '1', else → '0'  (mirrors model's .gt(0) logic)
+    decoded_bit_chars = ['1' if float(v) > 0 else '0' for v in t.tolist()]
+
+    result = {
+        'copyright_valid': None,
+        'caption_intact':  None,
+        'userid_ber':      None,
+        'caption_ber':     None,
+    }
+
+    # ── Copyright check: compare last 32 decoded bits vs userid hash ──────────
+    if username is not None:
+        userid_result          = hasher.hash_userid(username)
+        expected_userid_chars  = list(userid_result.userid_bits)          # 32 chars
+        decoded_userid_chars   = decoded_bit_chars[96:128]                # last 32
+
+        wrong = sum(a != b for a, b in zip(decoded_userid_chars, expected_userid_chars))
+        result['userid_ber']      = wrong / 32
+        result['copyright_valid'] = (wrong == 0)
+
+    # ── Caption integrity: compare first 96 decoded bits vs caption hash ──────
+    if caption is not None:
+        caption_result          = hasher.hash_caption(caption)
+        expected_caption_chars  = list(caption_result.caption_bits[:96])  # first 96 chars
+        decoded_caption_chars   = decoded_bit_chars[0:96]                 # first 96
+
+        wrong = sum(a != b for a, b in zip(decoded_caption_chars, expected_caption_chars))
+        result['caption_ber']    = wrong / 96
+        result['caption_intact'] = (wrong == 0)
+
+    return result
+
+
+# ── CLI (unchanged) ────────────────────────────────────────────────────────────
+
 def main():
     hasher = SocialHasher()
 

@@ -1,0 +1,19 @@
+# cfg/embed_DualMark.yaml
+# ─────────────────────────────────────────────────────────────────────────────
+# Configuration for embed_watermark.py and decode_watermark.py.
+#
+# These scripts are inference-only utilities; training and validation are NOT
+# affected by this file.
+# ─────────────────────────────────────────────────────────────────────────────
+
+# Folder inside results/ that contains the trained model and train_DualMark.yaml.
+# Update this to match your actual training run folder name.
+result_folder: Dual_watermark_256_128_0.1_0.0002_0.5_se_se_1_10_10_10_0.1_2023_04_18_16_29_54/
+
+# Which epoch checkpoint to load (EC_<model_epoch>.pth inside results/.../models/).
+model_epoch: 90
+
+# Watermark embedding strength multiplier.
+#   1.0  = full strength (recommended for robustness).
+#   <1.0 = weaker watermark, less perceptible artefacts but less robust.
+strength_factor: 1.0
